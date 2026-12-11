@@ -1,0 +1,14 @@
+# Node / Backend
+node_modules/
+backend/.env
+
+# Flutter
+citizen_app/.dart_tool/
+citizen_app/.packages
+citizen_app/build/
+citizen_app/.flutter-plugins
+citizen_app/.flutter-plugins-dependencies
+
+# OS / Editor
+.DS_Store
+*.log
