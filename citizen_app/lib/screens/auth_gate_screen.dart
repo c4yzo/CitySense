@@ -1,12 +1,21 @@
 import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
-import 'home_placeholder_screen.dart';
+import '../services/complaint_service.dart';
+import '../services/location_service.dart';
+import 'home_screen.dart';
 import 'login_screen.dart';
 
 class AuthGateScreen extends StatefulWidget {
-  const AuthGateScreen({super.key, required this.authService});
+  const AuthGateScreen({
+    super.key,
+    required this.authService,
+    required this.complaintService,
+    required this.locationService,
+  });
 
   final AuthService authService;
+  final ComplaintService complaintService;
+  final LocationService locationService;
 
   @override
   State<AuthGateScreen> createState() => _AuthGateScreenState();
@@ -24,8 +33,17 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
     if (!mounted) return;
 
     final nextRoute = user != null
-        ? HomePlaceholderScreen(authService: widget.authService, user: user)
-        : LoginScreen(authService: widget.authService);
+        ? HomeScreen(
+            authService: widget.authService,
+            complaintService: widget.complaintService,
+            locationService: widget.locationService,
+            user: user,
+          )
+        : LoginScreen(
+            authService: widget.authService,
+            complaintService: widget.complaintService,
+            locationService: widget.locationService,
+          );
 
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => nextRoute),

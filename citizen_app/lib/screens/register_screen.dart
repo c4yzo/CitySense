@@ -1,11 +1,20 @@
 import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
+import '../services/complaint_service.dart';
+import '../services/location_service.dart';
 import 'otp_verification_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
-  const RegisterScreen({super.key, required this.authService});
+  const RegisterScreen({
+    super.key,
+    required this.authService,
+    this.complaintService,
+    this.locationService,
+  });
 
   final AuthService authService;
+  final ComplaintService? complaintService;
+  final LocationService? locationService;
 
   @override
   State<RegisterScreen> createState() => _RegisterScreenState();
@@ -47,6 +56,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
         MaterialPageRoute(
           builder: (_) => OtpVerificationScreen(
             authService: widget.authService,
+            complaintService: widget.complaintService,
+            locationService: widget.locationService,
             email: result.email,
             expiresInMinutes: result.expiresInMinutes,
             delivery: result.delivery,

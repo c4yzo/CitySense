@@ -1,13 +1,22 @@
 import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
-import 'home_placeholder_screen.dart';
+import '../services/complaint_service.dart';
+import '../services/location_service.dart';
+import 'home_screen.dart';
 import 'otp_verification_screen.dart';
 import 'register_screen.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key, required this.authService});
+  const LoginScreen({
+    super.key,
+    required this.authService,
+    this.complaintService,
+    this.locationService,
+  });
 
   final AuthService authService;
+  final ComplaintService? complaintService;
+  final LocationService? locationService;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -44,8 +53,11 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) => HomePlaceholderScreen(
+          builder: (_) => HomeScreen(
             authService: widget.authService,
+            complaintService: widget.complaintService ??
+                ComplaintService(authService: widget.authService),
+            locationService: widget.locationService ?? LocationService(),
             user: user,
           ),
         ),
@@ -57,6 +69,8 @@ class _LoginScreenState extends State<LoginScreen> {
           MaterialPageRoute(
             builder: (_) => OtpVerificationScreen(
               authService: widget.authService,
+              complaintService: widget.complaintService,
+              locationService: widget.locationService,
               email: err.email!,
               expiresInMinutes: err.expiresInMinutes,
               delivery: err.delivery,
@@ -173,6 +187,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                 MaterialPageRoute(
                                   builder: (_) => RegisterScreen(
                                     authService: widget.authService,
+                                    complaintService: widget.complaintService,
+                                    locationService: widget.locationService,
                                   ),
                                 ),
                               );

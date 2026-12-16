@@ -1,19 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/auth_service.dart';
-import 'home_placeholder_screen.dart';
+import '../services/complaint_service.dart';
+import '../services/location_service.dart';
+import 'home_screen.dart';
 
 class OtpVerificationScreen extends StatefulWidget {
   const OtpVerificationScreen({
     super.key,
     required this.authService,
     required this.email,
+    this.complaintService,
+    this.locationService,
     this.expiresInMinutes = 10,
     this.delivery = 'smtp',
   });
 
   final AuthService authService;
   final String email;
+  final ComplaintService? complaintService;
+  final LocationService? locationService;
   final int expiresInMinutes;
   final String delivery;
 
@@ -54,8 +60,11 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
       if (!mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(
-          builder: (_) => HomePlaceholderScreen(
+          builder: (_) => HomeScreen(
             authService: widget.authService,
+            complaintService: widget.complaintService ??
+                ComplaintService(authService: widget.authService),
+            locationService: widget.locationService ?? LocationService(),
             user: user,
           ),
         ),

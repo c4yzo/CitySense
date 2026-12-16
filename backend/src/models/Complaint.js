@@ -8,6 +8,33 @@ const TICKET_STATUSES = Object.freeze([
   'Resolved',
 ]);
 
+const AI_VERIFICATION_STATUSES = Object.freeze([
+  'Unverified',
+  'Verified',
+  'Mismatch',
+]);
+
+const reporterSubmissionSchema = new mongoose.Schema(
+  {
+    citizenId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Citizen',
+      required: true,
+    },
+    note: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
+      default: '',
+    },
+    reportedAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  { _id: false }
+);
+
 const complaintSchema = new mongoose.Schema(
   {
     citizenId: {
@@ -15,6 +42,11 @@ const complaintSchema = new mongoose.Schema(
       ref: 'Citizen',
       required: true,
       index: true,
+    },
+    // Tracks every citizen who submitted or merged into this issue for deduplication & notifications.
+    reporters: {
+      type: [reporterSubmissionSchema],
+      default: [],
     },
     description: {
       type: String,
@@ -31,6 +63,11 @@ const complaintSchema = new mongoose.Schema(
       type: String,
       enum: [...VALID_CATEGORIES, null],
       default: null,
+    },
+    aiVerificationStatus: {
+      type: String,
+      enum: AI_VERIFICATION_STATUSES,
+      default: 'Unverified',
     },
     isCategoryConfirmed: {
       type: Boolean,
@@ -68,6 +105,12 @@ const complaintSchema = new mongoose.Schema(
       type: String,
       trim: true,
       default: null,
+      index: true,
+    },
+    locality: {
+      type: String,
+      trim: true,
+      default: null,
     },
     beforeImageUrl: {
       type: String,
@@ -82,12 +125,6 @@ const complaintSchema = new mongoose.Schema(
       default: 1,
       min: 1,
     },
-    duplicateReporters: [
-      {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'Citizen',
-      },
-    ],
     severityScore: {
       type: Number,
       default: 0,
@@ -124,8 +161,10 @@ const complaintSchema = new mongoose.Schema(
 complaintSchema.index({ location: '2dsphere' });
 complaintSchema.index({ assignedDepartment: 1, status: 1, severityScore: -1 });
 complaintSchema.index({ citizenId: 1, createdAt: -1 });
+complaintSchema.index({ 'reporters.citizenId': 1, createdAt: -1 });
 
 const Complaint = mongoose.model('Complaint', complaintSchema);
 
 module.exports = Complaint;
 module.exports.TICKET_STATUSES = TICKET_STATUSES;
+module.exports.AI_VERIFICATION_STATUSES = AI_VERIFICATION_STATUSES;

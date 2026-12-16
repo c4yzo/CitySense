@@ -1,6 +1,7 @@
 # Node / Backend
 node_modules/
 backend/.env
+backend/uploads/
 
 # Flutter
 citizen_app/.dart_tool/

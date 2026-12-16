@@ -4,6 +4,9 @@ const cors = require('cors');
 const citizenAuthRoutes = require('./routes/citizenAuthRoutes');
 const officialAuthRoutes = require('./routes/officialAuthRoutes');
 const metaRoutes = require('./routes/metaRoutes');
+const categoryRoutes = require('./routes/categoryRoutes');
+const complaintRoutes = require('./routes/complaintRoutes');
+const { UPLOADS_ROOT } = require('./middleware/upload');
 
 const app = express();
 
@@ -15,6 +18,9 @@ app.use(
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 
+// Serve locally stored media uploads during development.
+app.use('/uploads', express.static(UPLOADS_ROOT));
+
 app.get('/health', (_req, res) => {
   res.status(200).json({
     status: 'ok',
@@ -25,6 +31,8 @@ app.get('/health', (_req, res) => {
 app.use('/api/auth/citizen', citizenAuthRoutes);
 app.use('/api/auth/official', officialAuthRoutes);
 app.use('/api/meta', metaRoutes);
+app.use('/api/categories', categoryRoutes);
+app.use('/api/complaints', complaintRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({ message: 'Route not found.' });
