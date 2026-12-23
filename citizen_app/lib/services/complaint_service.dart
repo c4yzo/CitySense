@@ -17,6 +17,20 @@ class ComplaintException implements Exception {
   String toString() => message;
 }
 
+class SubmitComplaintResult {
+  const SubmitComplaintResult({
+    required this.complaint,
+    required this.isDuplicateMerged,
+    required this.reportCount,
+    required this.message,
+  });
+
+  final ComplaintItem complaint;
+  final bool isDuplicateMerged;
+  final int reportCount;
+  final String message;
+}
+
 class ComplaintService {
   ComplaintService({
     required AuthService authService,
@@ -90,8 +104,47 @@ class ComplaintService {
         .toList();
   }
 
+  /// Phase 1 stateless detection: send captured photo bytes for instant AI category suggestion.
+  Future<AiDetectionResult> detectCategory({
+    required Uint8List imageBytes,
+    required String filename,
+  }) async {
+    final headers = await _authHeaders();
+    final request = http.MultipartRequest(
+      'POST',
+      Uri.parse('$_baseUrl/api/complaints/detect-category'),
+    );
+
+    request.headers.addAll(headers);
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        'photo',
+        imageBytes,
+        filename: filename,
+        contentType: _resolveMediaType(filename),
+      ),
+    );
+
+    try {
+      final streamed = await _client.send(request);
+      final response = await http.Response.fromStream(streamed);
+      final data = _decodeBody(response.body);
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        return AiDetectionResult.fromJson(data);
+      }
+    } catch (_) {
+      // Fail open so manual selection remains available even if detection request fails.
+    }
+
+    return const AiDetectionResult(
+      predictedCategory: null,
+      confidence: 0,
+      detectionStatus: 'SERVER_UNREACHABLE',
+    );
+  }
+
   /// Submit a multipart complaint (photo + GPS coordinates + category + description).
-  Future<ComplaintItem> submitComplaint({
+  Future<SubmitComplaintResult> submitComplaint({
     required Uint8List imageBytes,
     required String filename,
     required String description,
@@ -100,6 +153,7 @@ class ComplaintService {
     required double latitude,
     String? district,
     String? locality,
+    String? aiDetectionToken,
   }) async {
     final headers = await _authHeaders();
     final request = http.MultipartRequest(
@@ -117,6 +171,9 @@ class ComplaintService {
     }
     if (locality != null && locality.trim().isNotEmpty) {
       request.fields['locality'] = locality.trim();
+    }
+    if (aiDetectionToken != null && aiDetectionToken.isNotEmpty) {
+      request.fields['aiDetectionToken'] = aiDetectionToken;
     }
 
     request.files.add(
@@ -147,7 +204,13 @@ class ComplaintService {
     if (complaintJson is! Map<String, dynamic>) {
       throw const ComplaintException('Unexpected response from server.');
     }
-    return ComplaintItem.fromJson(complaintJson);
+    final complaint = ComplaintItem.fromJson(complaintJson);
+    return SubmitComplaintResult(
+      complaint: complaint,
+      isDuplicateMerged: data['isDuplicateMerged'] == true,
+      reportCount: (data['reportCount'] as num?)?.toInt() ?? complaint.reportCount,
+      message: (data['message'] ?? '').toString(),
+    );
   }
 
   /// Fetch all complaints submitted by (or merged for) the logged-in citizen.

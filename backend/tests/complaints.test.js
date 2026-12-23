@@ -1,5 +1,11 @@
 process.env.NODE_ENV = 'test';
 
+const os = require('node:os');
+const path = require('node:path');
+const fs = require('node:fs');
+process.env.UPLOADS_DIR = path.join(os.tmpdir(), `citysense-uploads-complaints-${process.pid}`);
+process.env.AI_SERVICE_URL = 'http://127.0.0.1:1';
+
 const { describe, it, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const request = require('supertest');
@@ -67,6 +73,7 @@ describe('CitySense Step 2 Citizen Complaint Submission Pipeline', () => {
     for (const url of createdMediaUrls) {
       await removeUploadedMedia(url);
     }
+    fs.rmSync(process.env.UPLOADS_DIR, { recursive: true, force: true });
     if (mongoose.connection.readyState === 1) {
       await mongoose.connection.dropDatabase();
     }
@@ -123,9 +130,10 @@ describe('CitySense Step 2 Citizen Complaint Submission Pipeline', () => {
     assert.equal(created.userCategory, 'pothole');
     assert.equal(created.assignedDepartment, 'PWD');
     assert.equal(created.status, 'Pending');
-    assert.equal(created.aiVerificationStatus, 'Unverified');
+    assert.equal(created.aiVerificationStatus, 'MANUAL_AI_UNAVAILABLE');
+    assert.equal(created.isUrbanArea, true);
     assert.equal(created.reportCount, 1);
-    assert.equal(created.severityScore, 1);
+    assert.equal(created.severityScore, 25);
     assert.equal(created.district, 'Thiruvananthapuram');
     assert.equal(created.locality, 'MG Road');
     assert.deepEqual(created.location, {

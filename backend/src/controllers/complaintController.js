@@ -2,12 +2,28 @@ const complaintService = require('../services/complaintService');
 const { removeUploadedMedia } = require('../middleware/upload');
 
 /**
+ * POST /api/complaints/detect-category
+ * Stateless Phase 1 endpoint: analyzes an in-memory photo via the Python AI service
+ * without writing any files to disk or creating a database record.
+ */
+async function detectCategory(req, res) {
+  const result = await complaintService.detectCategoryForCitizen({
+    citizenId: req.citizen._id,
+    buffer: req.file?.buffer,
+    filename: req.file?.originalname,
+    mimeType: req.file?.mimetype,
+  });
+  return res.status(200).json(result);
+}
+
+/**
  * POST /api/complaints
- * Accepts multipart photo upload plus description, category, coordinates, and optional locality/district.
+ * Accepts multipart photo upload plus description, category, coordinates, optional locality/district,
+ * and optional Phase 1 aiDetectionToken.
  */
 async function createComplaint(req, res, next) {
   try {
-    const complaint = await complaintService.createComplaint({
+    const { complaint, isDuplicateMerged } = await complaintService.createComplaint({
       citizenId: req.citizen._id,
       description: req.body?.description,
       category: req.body?.category,
@@ -16,11 +32,19 @@ async function createComplaint(req, res, next) {
       district: req.body?.district,
       locality: req.body?.locality,
       beforeImageUrl: req.uploadedMediaUrl,
+      uploadedFilePath: req.file?.path,
+      uploadedFilename: req.file?.originalname,
+      uploadedMimeType: req.file?.mimetype,
+      aiDetectionToken: req.body?.aiDetectionToken,
     });
 
-    return res.status(201).json({
-      message: 'Complaint submitted successfully.',
+    return res.status(isDuplicateMerged ? 200 : 201).json({
+      message: isDuplicateMerged
+        ? `Your report was grouped into an existing nearby issue (${complaint.reportCount} total reports).`
+        : 'Complaint submitted successfully.',
       complaint,
+      isDuplicateMerged,
+      reportCount: complaint.reportCount,
     });
   } catch (err) {
     await removeUploadedMedia(req.uploadedMediaUrl);
@@ -48,6 +72,7 @@ async function getComplaintDetail(req, res) {
 }
 
 module.exports = {
+  detectCategory,
   createComplaint,
   getMyComplaints,
   getComplaintDetail,

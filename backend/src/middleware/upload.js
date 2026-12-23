@@ -3,7 +3,9 @@ const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 
-const UPLOADS_ROOT = path.resolve(__dirname, '..', '..', 'uploads');
+const UPLOADS_ROOT = path.resolve(
+  process.env.UPLOADS_DIR || path.join(__dirname, '..', '..', 'uploads')
+);
 const COMPLAINT_UPLOADS_DIR = path.join(UPLOADS_ROOT, 'complaints');
 const MAX_IMAGE_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 5 * 1024 * 1024);
 
@@ -35,7 +37,7 @@ function resolveSafeExtension(file) {
   return null;
 }
 
-const storage = multer.diskStorage({
+const diskStorage = multer.diskStorage({
   destination(_req, _file, cb) {
     ensureComplaintUploadDir();
     cb(null, COMPLAINT_UPLOADS_DIR);
@@ -47,47 +49,60 @@ const storage = multer.diskStorage({
   },
 });
 
-const upload = multer({
-  storage,
-  limits: {
-    fileSize: MAX_IMAGE_BYTES,
-    files: 1,
-  },
-  fileFilter(_req, file, cb) {
-    const ext = resolveSafeExtension(file);
-    if (!ext) {
-      const err = new Error('Only JPEG, PNG, WEBP, or HEIC images are allowed.');
-      err.status = 400;
-      return cb(err);
-    }
-    return cb(null, true);
-  },
+const memoryStorage = multer.memoryStorage();
+
+function createSinglePhotoMiddleware(storage, onFileReady) {
+  const uploader = multer({
+    storage,
+    limits: {
+      fileSize: MAX_IMAGE_BYTES,
+      files: 1,
+    },
+    fileFilter(_req, file, cb) {
+      const ext = resolveSafeExtension(file);
+      if (!ext) {
+        const err = new Error('Only JPEG, PNG, WEBP, or HEIC images are allowed.');
+        err.status = 400;
+        return cb(err);
+      }
+      return cb(null, true);
+    },
+  });
+
+  return (req, res, next) => {
+    uploader.single('photo')(req, res, (err) => {
+      if (err) {
+        if (err instanceof multer.MulterError) {
+          if (err.code === 'LIMIT_FILE_SIZE') {
+            return res.status(400).json({
+              message: `Image exceeds the maximum size of ${Math.round(MAX_IMAGE_BYTES / (1024 * 1024))} MB.`,
+            });
+          }
+          return res.status(400).json({ message: err.message });
+        }
+        return next(err);
+      }
+
+      if (req.file && onFileReady) {
+        onFileReady(req);
+      }
+      return next();
+    });
+  };
+}
+
+/**
+ * Persistent disk upload middleware for final complaint submission under field "photo".
+ */
+const uploadComplaintPhoto = createSinglePhotoMiddleware(diskStorage, (req) => {
+  req.uploadedMediaUrl = `/uploads/complaints/${req.file.filename}`;
 });
 
 /**
- * Middleware that handles single complaint photo upload under field name "photo"
- * and attaches req.uploadedMediaUrl for downstream handlers.
+ * Stateless in-memory upload middleware for instant category detection under field "photo".
+ * Never writes temporary or orphaned files to disk.
  */
-function uploadComplaintPhoto(req, res, next) {
-  upload.single('photo')(req, res, (err) => {
-    if (err) {
-      if (err instanceof multer.MulterError) {
-        if (err.code === 'LIMIT_FILE_SIZE') {
-          return res.status(400).json({
-            message: `Image exceeds the maximum size of ${Math.round(MAX_IMAGE_BYTES / (1024 * 1024))} MB.`,
-          });
-        }
-        return res.status(400).json({ message: err.message });
-      }
-      return next(err);
-    }
-
-    if (req.file) {
-      req.uploadedMediaUrl = `/uploads/complaints/${req.file.filename}`;
-    }
-    return next();
-  });
-}
+const uploadDetectionPhoto = createSinglePhotoMiddleware(memoryStorage);
 
 /**
  * Remove a previously uploaded local complaint image if request processing fails.
@@ -110,5 +125,6 @@ module.exports = {
   COMPLAINT_UPLOADS_DIR,
   MAX_IMAGE_BYTES,
   uploadComplaintPhoto,
+  uploadDetectionPhoto,
   removeUploadedMedia,
 };

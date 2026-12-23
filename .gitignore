@@ -13,3 +13,11 @@ citizen_app/.flutter-plugins-dependencies
 # OS / Editor
 .DS_Store
 *.log
+
+# Python AI Service
+ai_service/.venv/
+ai_service/__pycache__/
+ai_service/**/__pycache__/
+.pytest_cache/
+
+toolkit/

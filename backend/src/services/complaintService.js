@@ -1,3 +1,4 @@
+const fs = require('fs');
 const mongoose = require('mongoose');
 const Complaint = require('../models/Complaint');
 const {
@@ -6,6 +7,18 @@ const {
   isValidCategory,
   getDepartmentForCategory,
 } = require('../config/categories');
+const { DUPLICATE_RADIUS_METERS, evaluateUrbanZone } = require('../config/scoring');
+const { calculateSeverityScore } = require('../utils/severityCalculator');
+const {
+  detectCategoryFromImage,
+  resolveOverrideVerification,
+} = require('./aiClientService');
+const {
+  hashImageBytes,
+  signAiDetectionToken,
+  verifyAiDetectionToken,
+} = require('../utils/tokens');
+const { removeUploadedMedia } = require('../middleware/upload');
 
 function createHttpError(status, message) {
   const err = new Error(message);
@@ -30,17 +43,21 @@ function serializeComplaint(doc) {
     userCategory: doc.userCategory,
     categoryLabel: categoryInfo ? categoryInfo.label : doc.userCategory,
     aiPredictedCategory: doc.aiPredictedCategory,
+    aiConfidence: doc.aiConfidence ?? null,
     aiVerificationStatus: doc.aiVerificationStatus,
     isCategoryConfirmed: doc.isCategoryConfirmed,
     location: doc.location,
     district: doc.district,
     locality: doc.locality,
+    isUrbanArea: Boolean(doc.isUrbanArea),
+    urbanZoneName: doc.urbanZoneName ?? null,
     beforeImageUrl: doc.beforeImageUrl,
     afterImageUrl: doc.afterImageUrl,
     reportCount: doc.reportCount,
     reporters: (doc.reporters || []).map((entry) => ({
       citizenId: entry.citizenId,
       note: entry.note,
+      imageUrl: entry.imageUrl ?? null,
       reportedAt: entry.reportedAt,
     })),
     severityScore: doc.severityScore,
@@ -54,8 +71,49 @@ function serializeComplaint(doc) {
 }
 
 /**
- * Create a new civic complaint record.
- * Step 3 will plug AI category verification, GPS deduplication, and severity calculation here.
+ * Phase 1 stateless detection: run AI prediction on in-memory photo bytes and sign
+ * a short-lived detectionToken bound to the citizen and image SHA-256 hash.
+ */
+async function detectCategoryForCitizen({
+  citizenId,
+  buffer,
+  filename,
+  mimeType,
+  aiDetector = detectCategoryFromImage,
+}) {
+  if (!buffer || !buffer.length) {
+    throw createHttpError(400, 'An issue photo is required for category detection.');
+  }
+
+  const detection = await aiDetector({
+    buffer,
+    filename,
+    mimeType,
+  });
+
+  const imageHash = hashImageBytes(buffer);
+  const detectionToken = signAiDetectionToken({
+    citizenId,
+    predictedCategory: detection.predictedCategory,
+    confidence: detection.confidence,
+    detectionStatus: detection.detectionStatus,
+    imageHash,
+  });
+
+  return {
+    predictedCategory: detection.predictedCategory,
+    confidence: detection.confidence,
+    detectionStatus: detection.detectionStatus,
+    detectionToken,
+  };
+}
+
+/**
+ * Phase 2 submission pipeline:
+ * 1. Reuse verified Phase 1 detectionToken when image hash matches (avoiding double YOLO inference),
+ *    or fall back to live AI detection if missing/invalid/swapped.
+ * 2. Resolve override-aware aiVerificationStatus against finalCategory.
+ * 3. Merge nearby open duplicates under finalCategory, compute urban boost + severityScore, persist.
  */
 async function createComplaint({
   citizenId,
@@ -66,6 +124,12 @@ async function createComplaint({
   district,
   locality,
   beforeImageUrl,
+  uploadedFilePath,
+  uploadedFilename,
+  uploadedMimeType,
+  aiDetectionToken,
+  aiDetector = detectCategoryFromImage,
+  duplicateRadiusMeters = DUPLICATE_RADIUS_METERS,
 }) {
   if (!beforeImageUrl) {
     throw createHttpError(400, 'An issue photo is required.');
@@ -90,33 +154,140 @@ async function createComplaint({
   const cleanLocality =
     typeof locality === 'string' && locality.trim() ? locality.trim() : null;
 
+  // Stage 1: Verify Phase 1 detection token against uploaded image bytes, or run fallback AI call
+  let detection = null;
+  if (aiDetectionToken && uploadedFilePath) {
+    try {
+      const fileBytes = await fs.promises.readFile(uploadedFilePath);
+      detection = verifyAiDetectionToken(aiDetectionToken, {
+        citizenId,
+        imageHash: hashImageBytes(fileBytes),
+      });
+    } catch {
+      detection = null;
+    }
+  }
+
+  if (!detection) {
+    detection = await aiDetector({
+      filePath: uploadedFilePath,
+      filename: uploadedFilename,
+      mimeType: uploadedMimeType,
+    });
+  }
+
+  const aiResult = resolveOverrideVerification({
+    detection,
+    finalCategory: normalizedCategory,
+  });
+
+  // Stage 2: Geospatial proximity query for open duplicates under citizen's final confirmed category
+  const nearbyOpenComplaint = await Complaint.findOne({
+    userCategory: normalizedCategory,
+    status: { $ne: 'Resolved' },
+    location: {
+      $nearSphere: {
+        $geometry: {
+          type: 'Point',
+          coordinates: [lng, lat],
+        },
+        $maxDistance: duplicateRadiusMeters,
+      },
+    },
+  });
+
+  const urbanResult = evaluateUrbanZone(lng, lat);
+
+  if (nearbyOpenComplaint) {
+    const alreadyReported =
+      String(nearbyOpenComplaint.citizenId) === String(citizenId) ||
+      (nearbyOpenComplaint.reporters || []).some(
+        (entry) => String(entry.citizenId) === String(citizenId)
+      );
+
+    if (alreadyReported) {
+      await removeUploadedMedia(beforeImageUrl);
+    } else {
+      nearbyOpenComplaint.reporters.push({
+        citizenId,
+        note: trimmedDescription,
+        imageUrl: beforeImageUrl,
+        reportedAt: new Date(),
+      });
+      nearbyOpenComplaint.reportCount += 1;
+
+      if (
+        nearbyOpenComplaint.aiVerificationStatus !== 'AI_ACCEPTED' &&
+        aiResult.aiVerificationStatus === 'AI_ACCEPTED'
+      ) {
+        nearbyOpenComplaint.aiPredictedCategory = aiResult.aiPredictedCategory;
+        nearbyOpenComplaint.aiConfidence = aiResult.aiConfidence;
+        nearbyOpenComplaint.aiVerificationStatus = aiResult.aiVerificationStatus;
+        nearbyOpenComplaint.isCategoryConfirmed = true;
+      }
+    }
+
+    if (!nearbyOpenComplaint.isUrbanArea && urbanResult.isUrbanArea) {
+      nearbyOpenComplaint.isUrbanArea = true;
+      nearbyOpenComplaint.urbanZoneName = urbanResult.urbanZoneName;
+    }
+
+    nearbyOpenComplaint.severityScore = calculateSeverityScore({
+      reportCount: nearbyOpenComplaint.reportCount,
+      isUrbanArea: nearbyOpenComplaint.isUrbanArea,
+      aiVerificationStatus: nearbyOpenComplaint.aiVerificationStatus,
+    });
+
+    await nearbyOpenComplaint.save();
+
+    return {
+      complaint: serializeComplaint(nearbyOpenComplaint),
+      isDuplicateMerged: true,
+    };
+  }
+
+  // Stage 3: Urban boost + severity score for a fresh complaint
+  const severityScore = calculateSeverityScore({
+    reportCount: 1,
+    isUrbanArea: urbanResult.isUrbanArea,
+    aiVerificationStatus: aiResult.aiVerificationStatus,
+  });
+
   const complaint = await Complaint.create({
     citizenId,
     reporters: [
       {
         citizenId,
         note: trimmedDescription,
+        imageUrl: beforeImageUrl,
         reportedAt: new Date(),
       },
     ],
     description: trimmedDescription,
     userCategory: normalizedCategory,
-    aiVerificationStatus: 'Unverified',
-    isCategoryConfirmed: false,
+    aiPredictedCategory: aiResult.aiPredictedCategory,
+    aiConfidence: aiResult.aiConfidence,
+    aiVerificationStatus: aiResult.aiVerificationStatus,
+    isCategoryConfirmed: aiResult.isCategoryConfirmed,
     location: {
       type: 'Point',
       coordinates: [lng, lat],
     },
     district: cleanDistrict,
     locality: cleanLocality,
+    isUrbanArea: urbanResult.isUrbanArea,
+    urbanZoneName: urbanResult.urbanZoneName,
     beforeImageUrl,
     reportCount: 1,
-    severityScore: 1,
+    severityScore,
     assignedDepartment,
     status: 'Pending',
   });
 
-  return serializeComplaint(complaint);
+  return {
+    complaint: serializeComplaint(complaint),
+    isDuplicateMerged: false,
+  };
 }
 
 /**
@@ -156,6 +327,7 @@ async function getComplaintDetailForCitizen(complaintId, citizenId) {
 }
 
 module.exports = {
+  detectCategoryForCitizen,
   createComplaint,
   getComplaintsForCitizen,
   getComplaintDetailForCitizen,

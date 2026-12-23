@@ -1,3 +1,26 @@
+class AiDetectionResult {
+  const AiDetectionResult({
+    required this.predictedCategory,
+    required this.confidence,
+    required this.detectionStatus,
+    this.detectionToken,
+  });
+
+  final String? predictedCategory;
+  final double confidence;
+  final String detectionStatus;
+  final String? detectionToken;
+
+  factory AiDetectionResult.fromJson(Map<String, dynamic> json) {
+    return AiDetectionResult(
+      predictedCategory: json['predictedCategory']?.toString(),
+      confidence: (json['confidence'] as num?)?.toDouble() ?? 0.0,
+      detectionStatus: (json['detectionStatus'] ?? 'AI_UNAVAILABLE').toString(),
+      detectionToken: json['detectionToken']?.toString(),
+    );
+  }
+}
+
 class ComplaintCategory {
   const ComplaintCategory({
     required this.key,
@@ -35,6 +58,8 @@ class ComplaintItem {
     required this.status,
     required this.createdAt,
     this.aiPredictedCategory,
+    this.aiConfidence,
+    this.isUrbanArea = false,
     this.district,
     this.locality,
     this.afterImageUrl,
@@ -47,8 +72,10 @@ class ComplaintItem {
   final String userCategory;
   final String categoryLabel;
   final String? aiPredictedCategory;
+  final double? aiConfidence;
   final String aiVerificationStatus;
   final bool isCategoryConfirmed;
+  final bool isUrbanArea;
   final double longitude;
   final double latitude;
   final String? district;
@@ -95,8 +122,10 @@ class ComplaintItem {
       userCategory: (json['userCategory'] ?? '').toString(),
       categoryLabel: (json['categoryLabel'] ?? json['userCategory'] ?? '').toString(),
       aiPredictedCategory: json['aiPredictedCategory']?.toString(),
+      aiConfidence: (json['aiConfidence'] as num?)?.toDouble(),
       aiVerificationStatus: (json['aiVerificationStatus'] ?? 'Unverified').toString(),
       isCategoryConfirmed: json['isCategoryConfirmed'] == true,
+      isUrbanArea: json['isUrbanArea'] == true,
       longitude: lng,
       latitude: lat,
       district: json['district']?.toString(),

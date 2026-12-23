@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:citysense_citizen/config/api_config.dart';
 import 'package:citysense_citizen/main.dart';
 import 'package:citysense_citizen/screens/report_issue_screen.dart';
 import 'package:citysense_citizen/services/auth_service.dart';
@@ -186,8 +187,8 @@ void main() {
       'description': 'Deep pothole near bus stand',
       'userCategory': 'pothole',
       'categoryLabel': 'Pothole / Road Damage',
-      'aiVerificationStatus': 'Unverified',
-      'isCategoryConfirmed': false,
+      'aiVerificationStatus': 'AI_ACCEPTED',
+      'isCategoryConfirmed': true,
       'location': {
         'type': 'Point',
         'coordinates': [76.9492, 8.5061],
@@ -195,8 +196,8 @@ void main() {
       'district': 'Thiruvananthapuram',
       'locality': 'MG Road',
       'beforeImageUrl': '/uploads/complaints/sample.png',
-      'reportCount': 1,
-      'severityScore': 1,
+      'reportCount': 2,
+      'severityScore': 25,
       'assignedDepartment': 'PWD',
       'status': 'Pending',
       'createdAt': '2026-12-11T09:00:00.000Z',
@@ -266,7 +267,8 @@ void main() {
     expect(find.text('Pothole / Road Damage'), findsOneWidget);
     expect(find.text('PWD'), findsOneWidget);
     expect(find.text('Pending'), findsOneWidget);
-    expect(find.text('1 report'), findsOneWidget);
+    expect(find.text('AI Verified'), findsOneWidget);
+    expect(find.text('2 reports'), findsOneWidget);
 
     await tester.tap(find.text('Deep pothole near bus stand'));
     await tester.pumpAndSettle();
@@ -285,7 +287,7 @@ void main() {
     expect(await authService.getStoredToken(), isNull);
   });
 
-  testWidgets('ReportIssueScreen loads dynamic categories, GPS location, and submits multipart complaint', (
+  testWidgets('ReportIssueScreen auto-detects on capture, supports manual override, and submits token', (
     WidgetTester tester,
   ) async {
     SharedPreferences.setMockInitialValues({
@@ -315,18 +317,33 @@ void main() {
           200,
         );
       }
+      if (request.url.path == '/api/complaints/detect-category' &&
+          request.method == 'POST') {
+        return http.Response(
+          jsonEncode({
+            'predictedCategory': 'pothole',
+            'confidence': 0.91,
+            'detectionStatus': 'DETECTED',
+            'detectionToken': 'signed-phase1-token',
+          }),
+          200,
+        );
+      }
       if (request.url.path == '/api/complaints' && request.method == 'POST') {
         capturedAuth = request.headers['authorization'];
         capturedBodyText = latin1.decode(request.bodyBytes);
         return http.Response(
           jsonEncode({
             'message': 'Complaint submitted successfully.',
+            'isDuplicateMerged': false,
+            'reportCount': 1,
             'complaint': {
               'id': 'comp-new',
               'description': 'Broken streetlight near park',
               'userCategory': 'streetlight',
               'categoryLabel': 'Streetlight / Electrical Issue',
-              'aiVerificationStatus': 'Unverified',
+              'aiPredictedCategory': 'pothole',
+              'aiVerificationStatus': 'USER_OVERRIDDEN',
               'isCategoryConfirmed': false,
               'location': {
                 'type': 'Point',
@@ -336,7 +353,7 @@ void main() {
               'locality': 'Palayam',
               'beforeImageUrl': '/uploads/complaints/new.png',
               'reportCount': 1,
-              'severityScore': 1,
+              'severityScore': 25,
               'assignedDepartment': 'KSEB',
               'status': 'Pending',
             },
@@ -381,15 +398,22 @@ void main() {
     expect(find.text('Streetlight / Electrical Issue (KSEB)'), findsOneWidget);
     expect(find.text('Gallery'), findsNothing);
 
+    // Capturing photo triggers Phase 1 detection and auto-selects pothole
     await tester.tap(find.text('Take Photo'));
     await tester.pumpAndSettle();
     expect(find.text('Retake Photo'), findsOneWidget);
     expect(find.text('Choose Another'), findsNothing);
+    expect(find.text('Auto-detected (91%) — tap to change'), findsOneWidget);
 
+    // User manually overrides AI suggestion to KSEB streetlight
     final ksebChip = find.text('Streetlight / Electrical Issue (KSEB)');
     await tester.ensureVisible(ksebChip);
     await tester.tap(ksebChip);
     await tester.pumpAndSettle();
+    expect(
+      find.text('Changed from AI suggestion (Pothole / Road Damage)'),
+      findsOneWidget,
+    );
 
     final descField = find.byType(TextFormField);
     await tester.ensureVisible(descField);
@@ -403,7 +427,110 @@ void main() {
     expect(capturedAuth, 'Bearer saved-jwt');
     expect(capturedBodyText, contains('Broken streetlight near park'));
     expect(capturedBodyText, contains('streetlight'));
+    expect(capturedBodyText, contains('signed-phase1-token'));
     expect(capturedBodyText, contains('76.9366'));
     expect(capturedBodyText, contains('8.5241'));
+  });
+
+  testWidgets('ReportIssueScreen ignores stale in-flight detection when user manually picks first', (
+    WidgetTester tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'citysense_citizen_token': 'saved-jwt',
+    });
+
+    final detectCompleter = Completer<http.Response>();
+
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/api/categories') {
+        return http.Response(
+          jsonEncode({
+            'categories': [
+              {
+                'key': 'pothole',
+                'label': 'Pothole / Road Damage',
+                'department': 'PWD',
+              },
+              {
+                'key': 'garbage',
+                'label': 'Garbage / Waste Accumulation',
+                'department': 'City Corporation',
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (request.url.path == '/api/complaints/detect-category') {
+        return detectCompleter.future;
+      }
+      return http.Response(jsonEncode({'message': 'Not found'}), 404);
+    });
+
+    final authService = AuthService(
+      client: mockClient,
+      baseUrl: 'http://localhost:5000',
+    );
+    final complaintService = ComplaintService(
+      authService: authService,
+      client: mockClient,
+      baseUrl: 'http://localhost:5000',
+    );
+    final locationService = LocationService(
+      mockFetcher: () async => const LocationResult(
+        latitude: 8.5241,
+        longitude: 76.9366,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReportIssueScreen(
+          complaintService: complaintService,
+          locationService: locationService,
+          photoPickerOverride: () async => (bytes: _tinyPng, filename: 'trash.png'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Take Photo'));
+    await tester.pump();
+    expect(find.text('Detecting category...'), findsOneWidget);
+
+    // Citizen picks garbage manually BEFORE slow AI response returns pothole
+    final garbageChip = find.text('Garbage / Waste Accumulation (City Corporation)');
+    await tester.ensureVisible(garbageChip);
+    await tester.tap(garbageChip);
+    await tester.pump();
+
+    detectCompleter.complete(
+      http.Response(
+        jsonEncode({
+          'predictedCategory': 'pothole',
+          'confidence': 0.85,
+          'detectionStatus': 'DETECTED',
+          'detectionToken': 'slow-token',
+        }),
+        200,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final choiceChip = tester.widget<ChoiceChip>(
+      find.widgetWithText(
+        ChoiceChip,
+        'Garbage / Waste Accumulation (City Corporation)',
+      ),
+    );
+    expect(choiceChip.selected, isTrue);
+    expect(
+      find.text('Changed from AI suggestion (Pothole / Road Damage)'),
+      findsOneWidget,
+    );
+  });
+
+  test('ApiConfig does not default to a stale hardcoded LAN IP', () {
+    expect(ApiConfig.baseUrl, 'http://127.0.0.1:5000');
   });
 }

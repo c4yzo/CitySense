@@ -80,7 +80,11 @@ class _ComplaintDetailScreenState extends State<ComplaintDetailScreen> {
                   Wrap(
                     spacing: 12,
                     runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
+                      AiVerificationBadge(
+                        aiVerificationStatus: _complaint.aiVerificationStatus,
+                      ),
                       _MetaChip(
                         icon: Icons.apartment_outlined,
                         label: _complaint.assignedDepartment,

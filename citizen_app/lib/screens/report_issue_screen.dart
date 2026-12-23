@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -41,6 +43,11 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
   String? _categoriesError;
   String? _selectedCategoryKey;
 
+  int _detectionRequestId = 0;
+  bool _isDetectingCategory = false;
+  bool _userManuallySelected = false;
+  AiDetectionResult? _aiDetection;
+
   bool _isSubmitting = false;
   String? _submitError;
 
@@ -53,6 +60,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
 
   @override
   void dispose() {
+    _detectionRequestId++;
     _descriptionController.dispose();
     super.dispose();
   }
@@ -99,9 +107,12 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
       if (!mounted) return;
       setState(() {
         _categories = list;
-        if (list.isNotEmpty &&
-            !list.any((item) => item.key == _selectedCategoryKey)) {
-          _selectedCategoryKey = list.first.key;
+        final predicted = _aiDetection?.predictedCategory;
+        if (!_userManuallySelected &&
+            _selectedCategoryKey == null &&
+            predicted != null &&
+            list.any((item) => item.key == predicted)) {
+          _selectedCategoryKey = predicted;
         }
       });
     } on ComplaintException catch (err) {
@@ -120,37 +131,157 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
 
   Future<void> _capturePhoto() async {
     try {
+      late final Uint8List bytes;
+      late final String filename;
+
       if (widget.photoPickerOverride != null) {
         final picked = await widget.photoPickerOverride!();
-        if (picked != null && mounted) {
-          setState(() {
-            _photoBytes = picked.bytes;
-            _photoFilename = picked.filename;
-            _submitError = null;
-          });
-        }
-        return;
+        if (picked == null || !mounted) return;
+        bytes = picked.bytes;
+        filename = picked.filename;
+      } else {
+        final file = await _imagePicker.pickImage(
+          source: ImageSource.camera,
+          maxWidth: 1600,
+          imageQuality: 85,
+        );
+        if (file == null) return;
+        bytes = await file.readAsBytes();
+        if (!mounted) return;
+        filename = file.name.isNotEmpty ? file.name : 'issue.jpg';
       }
 
-      final file = await _imagePicker.pickImage(
-        source: ImageSource.camera,
-        maxWidth: 1600,
-        imageQuality: 85,
-      );
-      if (file == null) return;
-      final bytes = await file.readAsBytes();
-      if (!mounted) return;
+      final requestId = ++_detectionRequestId;
       setState(() {
         _photoBytes = bytes;
-        _photoFilename = file.name.isNotEmpty ? file.name : 'issue.jpg';
+        _photoFilename = filename;
         _submitError = null;
+        _userManuallySelected = false;
+        _selectedCategoryKey = null;
+        _aiDetection = null;
+        _isDetectingCategory = true;
       });
+
+      unawaited(_runCategoryDetection(requestId, bytes, filename));
     } on PlatformException catch (err) {
       if (!mounted) return;
       setState(() {
         _submitError = err.message ?? 'Could not access camera.';
       });
     }
+  }
+
+  Future<void> _runCategoryDetection(
+    int requestId,
+    Uint8List bytes,
+    String filename,
+  ) async {
+    final result = await widget.complaintService.detectCategory(
+      imageBytes: bytes,
+      filename: filename,
+    );
+
+    if (!mounted || requestId != _detectionRequestId) {
+      return;
+    }
+
+    setState(() {
+      _isDetectingCategory = false;
+      _aiDetection = result;
+
+      final predicted = result.predictedCategory;
+      if (!_userManuallySelected &&
+          predicted != null &&
+          _categories.any((c) => c.key == predicted)) {
+        _selectedCategoryKey = predicted;
+      }
+    });
+  }
+
+  String _categoryLabelFor(String key) {
+    for (final cat in _categories) {
+      if (cat.key == key) return cat.label;
+    }
+    return key;
+  }
+
+  Widget _buildCategoryStatusStrip(ThemeData theme) {
+    if (_isDetectingCategory) {
+      return Row(
+        children: [
+          const SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            'Detecting category...',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.primary,
+            ),
+          ),
+        ],
+      );
+    }
+
+    final detection = _aiDetection;
+    if (detection != null && detection.predictedCategory != null) {
+      final predicted = detection.predictedCategory!;
+      final pct = (detection.confidence * 100).round();
+      final isChanged =
+          _selectedCategoryKey != null && _selectedCategoryKey != predicted;
+      final text = isChanged
+          ? 'Changed from AI suggestion (${_categoryLabelFor(predicted)})'
+          : 'Auto-detected ($pct%) — tap to change';
+      return Row(
+        children: [
+          Icon(
+            isChanged ? Icons.edit_outlined : Icons.auto_awesome_outlined,
+            size: 15,
+            color: isChanged
+                ? theme.colorScheme.tertiary
+                : theme.colorScheme.primary,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: isChanged
+                    ? theme.colorScheme.tertiary
+                    : theme.colorScheme.primary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (detection != null) {
+      final text = switch (detection.detectionStatus) {
+        'SERVER_UNREACHABLE' =>
+          'Cannot reach CitySense server — check connection',
+        'AI_UNAVAILABLE' => 'AI helper offline — select category manually',
+        _ => 'No clear match — select category manually',
+      };
+      return Text(
+        text,
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: detection.detectionStatus == 'SERVER_UNREACHABLE'
+              ? theme.colorScheme.error
+              : theme.colorScheme.onSurfaceVariant,
+        ),
+      );
+    }
+
+    return Text(
+      'Take a photo to auto-detect, or select category manually',
+      style: theme.textTheme.bodySmall?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    );
   }
 
   Future<void> _submit() async {
@@ -173,7 +304,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
     setState(() => _isSubmitting = true);
 
     try {
-      final created = await widget.complaintService.submitComplaint(
+      final result = await widget.complaintService.submitComplaint(
         imageBytes: _photoBytes!,
         filename: _photoFilename!,
         description: _descriptionController.text,
@@ -182,16 +313,16 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
         latitude: _location!.latitude,
         district: _location!.district,
         locality: _location!.locality,
+        aiDetectionToken: _aiDetection?.detectionToken,
       );
       if (!mounted) return;
+      final feedback = result.isDuplicateMerged
+          ? 'Added to an existing nearby issue (${result.reportCount} total reports).'
+          : 'Issue submitted and routed to ${result.complaint.assignedDepartment}.';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Issue submitted and routed to ${created.assignedDepartment}.',
-          ),
-        ),
+        SnackBar(content: Text(feedback)),
       );
-      Navigator.of(context).pop(created);
+      Navigator.of(context).pop(result.complaint);
     } on ComplaintException catch (err) {
       if (!mounted) return;
       setState(() => _submitError = err.message);
@@ -219,7 +350,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // 1. Photo Picker
+                    // 1. Photo Picker (drives instant AI category detection)
                     Text(
                       '1. Issue Photo',
                       style: theme.textTheme.titleSmall?.copyWith(
@@ -260,9 +391,63 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                       ),
                     const SizedBox(height: 20),
 
-                    // 2. Location Strip
+                    // 2. Dynamic Category Selector + AI Status Strip
                     Text(
-                      '2. GPS Location',
+                      '2. Issue Category',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    _buildCategoryStatusStrip(theme),
+                    const SizedBox(height: 8),
+                    if (_isLoadingCategories)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: LinearProgressIndicator(),
+                      )
+                    else if (_categoriesError != null)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _categoriesError!,
+                              style: TextStyle(color: theme.colorScheme.error),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _loadCategories,
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      )
+                    else
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: _categories.map((category) {
+                          final isSelected = category.key == _selectedCategoryKey;
+                          return ChoiceChip(
+                            label: Text('${category.label} (${category.department})'),
+                            selected: isSelected,
+                            onSelected: _isSubmitting
+                                ? null
+                                : (selected) {
+                                    if (selected) {
+                                      setState(() {
+                                        _selectedCategoryKey = category.key;
+                                        _userManuallySelected = true;
+                                      });
+                                    }
+                                  },
+                          );
+                        }).toList(),
+                      ),
+                    const SizedBox(height: 20),
+
+                    // 3. Location Strip
+                    Text(
+                      '3. GPS Location',
                       style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
@@ -325,57 +510,6 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 20),
-
-                    // 3. Dynamic Category Selector
-                    Text(
-                      '3. Issue Category',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    if (_isLoadingCategories)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 8),
-                        child: LinearProgressIndicator(),
-                      )
-                    else if (_categoriesError != null)
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              _categoriesError!,
-                              style: TextStyle(color: theme.colorScheme.error),
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: _loadCategories,
-                            child: const Text('Retry'),
-                          ),
-                        ],
-                      )
-                    else
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: _categories.map((category) {
-                          final isSelected = category.key == _selectedCategoryKey;
-                          return ChoiceChip(
-                            label: Text('${category.label} (${category.department})'),
-                            selected: isSelected,
-                            onSelected: _isSubmitting
-                                ? null
-                                : (selected) {
-                                    if (selected) {
-                                      setState(() {
-                                        _selectedCategoryKey = category.key;
-                                      });
-                                    }
-                                  },
-                          );
-                        }).toList(),
-                      ),
                     const SizedBox(height: 20),
 
                     // 4. Short Description

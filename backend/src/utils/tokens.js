@@ -1,7 +1,9 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 
 const CITIZEN_AUDIENCE = 'citysense-citizen';
 const OFFICIAL_AUDIENCE = 'citysense-official';
+const AI_DETECTION_AUDIENCE = 'citysense-ai-detection';
 
 /**
  * Resolve JWT signing secret for an isolated client realm.
@@ -106,10 +108,76 @@ function extractBearerToken(req) {
   return token || null;
 }
 
+/**
+ * Compute SHA-256 hex digest for uploaded image bytes to bind Phase 1 AI results to Phase 2 submissions.
+ */
+function hashImageBytes(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+/**
+ * Sign a short-lived Phase 1 AI detection token so final submission avoids running YOLO twice.
+ */
+function signAiDetectionToken({
+  citizenId,
+  predictedCategory,
+  confidence,
+  detectionStatus,
+  imageHash,
+}) {
+  return jwt.sign(
+    {
+      sub: String(citizenId),
+      predictedCategory: predictedCategory || null,
+      confidence: confidence ?? null,
+      detectionStatus,
+      imageHash,
+      tokenType: 'ai_detection',
+    },
+    getCitizenSecret(),
+    {
+      expiresIn: process.env.AI_DETECTION_TOKEN_EXPIRES_IN || '15m',
+      audience: AI_DETECTION_AUDIENCE,
+      issuer: 'citysense-api',
+    }
+  );
+}
+
+/**
+ * Verify a Phase 1 AI detection token against the submitting citizen and image SHA-256 hash.
+ * Returns null if missing, expired, tampered, or bound to a different image.
+ */
+function verifyAiDetectionToken(token, { citizenId, imageHash }) {
+  if (!token || typeof token !== 'string') return null;
+  try {
+    const payload = jwt.verify(token, getCitizenSecret(), {
+      audience: AI_DETECTION_AUDIENCE,
+      issuer: 'citysense-api',
+    });
+    if (
+      payload.tokenType !== 'ai_detection' ||
+      String(payload.sub) !== String(citizenId) ||
+      payload.imageHash !== imageHash
+    ) {
+      return null;
+    }
+    return {
+      predictedCategory: payload.predictedCategory || null,
+      confidence: payload.confidence ?? null,
+      detectionStatus: payload.detectionStatus,
+    };
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
   signCitizenToken,
   verifyCitizenToken,
   signOfficialToken,
   verifyOfficialToken,
   extractBearerToken,
+  hashImageBytes,
+  signAiDetectionToken,
+  verifyAiDetectionToken,
 };

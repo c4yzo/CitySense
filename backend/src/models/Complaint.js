@@ -9,9 +9,10 @@ const TICKET_STATUSES = Object.freeze([
 ]);
 
 const AI_VERIFICATION_STATUSES = Object.freeze([
-  'Unverified',
-  'Verified',
-  'Mismatch',
+  'AI_ACCEPTED',
+  'USER_OVERRIDDEN',
+  'MANUAL_NO_DETECTION',
+  'MANUAL_AI_UNAVAILABLE',
 ]);
 
 const reporterSubmissionSchema = new mongoose.Schema(
@@ -26,6 +27,10 @@ const reporterSubmissionSchema = new mongoose.Schema(
       trim: true,
       maxlength: 1000,
       default: '',
+    },
+    imageUrl: {
+      type: String,
+      default: null,
     },
     reportedAt: {
       type: Date,
@@ -64,10 +69,16 @@ const complaintSchema = new mongoose.Schema(
       enum: [...VALID_CATEGORIES, null],
       default: null,
     },
+    aiConfidence: {
+      type: Number,
+      default: null,
+      min: 0,
+      max: 1,
+    },
     aiVerificationStatus: {
       type: String,
       enum: AI_VERIFICATION_STATUSES,
-      default: 'Unverified',
+      default: 'MANUAL_NO_DETECTION',
     },
     isCategoryConfirmed: {
       type: Boolean,
@@ -108,6 +119,16 @@ const complaintSchema = new mongoose.Schema(
       index: true,
     },
     locality: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    isUrbanArea: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    urbanZoneName: {
       type: String,
       trim: true,
       default: null,

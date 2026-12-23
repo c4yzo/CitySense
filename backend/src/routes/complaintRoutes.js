@@ -1,7 +1,8 @@
 const express = require('express');
 const citizenAuth = require('../middleware/citizenAuth');
-const { uploadComplaintPhoto } = require('../middleware/upload');
+const { uploadComplaintPhoto, uploadDetectionPhoto } = require('../middleware/upload');
 const {
+  detectCategory,
   createComplaint,
   getMyComplaints,
   getComplaintDetail,
@@ -11,6 +12,7 @@ const router = express.Router();
 
 router.use(citizenAuth);
 
+router.post('/detect-category', uploadDetectionPhoto, detectCategory);
 router.post('/', uploadComplaintPhoto, createComplaint);
 router.get('/mine', getMyComplaints);
 router.get('/:id', getComplaintDetail);

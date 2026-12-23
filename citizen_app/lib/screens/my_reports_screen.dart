@@ -203,12 +203,20 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
                             ],
                           ),
                           const SizedBox(height: 4),
-                          Text(
-                            item.assignedDepartment,
-                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                  color: Theme.of(context).colorScheme.primary,
-                                  fontWeight: FontWeight.w600,
-                                ),
+                          Row(
+                            children: [
+                              Text(
+                                item.assignedDepartment,
+                                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                      color: Theme.of(context).colorScheme.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                              ),
+                              const SizedBox(width: 8),
+                              AiVerificationBadge(
+                                aiVerificationStatus: item.aiVerificationStatus,
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 4),
                           Text(
